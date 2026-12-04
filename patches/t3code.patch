@@ -1,0 +1,70 @@
+diff --git a/apps/server/src/inkwellDocs.ts b/apps/server/src/inkwellDocs.ts
+new file mode 100644
+index 0000000..f7e0e4a
+--- /dev/null
++++ b/apps/server/src/inkwellDocs.ts
+@@ -0,0 +1,44 @@
++// Inkwell: lets `@` in the composer reference AFFiNE docs. The hub keeps a
++// Markdown mirror of them; without INKWELL_DOCS_DIR this does nothing.
++// @effect-diagnostics nodeBuiltinImport:off
++import * as NodeFs from "node:fs/promises";
++import * as NodePath from "node:path";
++
++import type { ProjectSearchEntriesInput, ProjectSearchEntriesResult } from "@t3tools/contracts";
++import * as Effect from "effect/Effect";
++
++const MAX_DOCS = 6;
++
++async function matchingDocs(directory: string, query: string): Promise<Array<string>> {
++  const needle = query.toLowerCase().replace(/[\s_-]+/g, "");
++  const names = await NodeFs.readdir(directory).catch(() => [] as Array<string>);
++  return names
++    .filter((name) => name.endsWith(".md"))
++    .filter((name) => {
++      const title = name.slice(0, name.lastIndexOf("--"));
++      const haystack = `affinedocs${title}`.toLowerCase().replace(/[\s_-]+/g, "");
++      return haystack.includes(needle);
++    })
++    .sort()
++    .slice(0, needle ? MAX_DOCS : 3)
++    .map((name) => NodePath.join(directory, name));
++}
++
++export const withInkwellDocs = (
++  input: ProjectSearchEntriesInput,
++  result: ProjectSearchEntriesResult,
++): Effect.Effect<ProjectSearchEntriesResult> => {
++  const directory = process.env.INKWELL_DOCS_DIR;
++  if (!directory || input.imageOnly || input.kind === "directory") {
++    return Effect.succeed(result);
++  }
++  return Effect.promise(() => matchingDocs(directory, input.query)).pipe(
++    Effect.map((paths) => ({
++      ...result,
++      entries: [
++        ...paths.map((path) => ({ path, kind: "file" as const })),
++        ...result.entries,
++      ].slice(0, input.limit),
++    })),
++  );
++};
+diff --git a/apps/server/src/ws.ts b/apps/server/src/ws.ts
+index 02b556e..1cf9537 100644
+--- a/apps/server/src/ws.ts
++++ b/apps/server/src/ws.ts
+@@ -4,6 +4,7 @@ import {
+   OrchestrationDispatchCommandError,
+ } from "@t3tools/contracts";
+ // @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure provider mapping.
++import { withInkwellDocs } from "./inkwellDocs.ts";
+ import * as NodeCrypto from "node:crypto";
+ import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
+ import * as HostProcess from "@t3tools/shared/HostProcess";
+@@ -3245,6 +3246,7 @@ export const layerWsRpc = (
+           ),
+         [WS_METHODS.projectsSearchEntries]: (input) =>
+           workspaceEntries.search(input).pipe(
++            Effect.flatMap((result) => withInkwellDocs(input, result)),
+             Effect.mapError(
+               (cause) =>
+                 new ProjectSearchEntriesError({

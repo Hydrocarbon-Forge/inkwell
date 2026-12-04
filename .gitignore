@@ -1,0 +1,6 @@
+# Downloaded by ./inkwell build
+affine/
+t3code/
+.inkwell-data/
+.DS_Store
+*.log

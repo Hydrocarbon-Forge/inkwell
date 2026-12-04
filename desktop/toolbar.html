@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="content-security-policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Inkwell</title>
+<style>
+  :root { color-scheme: light dark; --bg:#ececea; --on:#fff; --text:#1c1c1a; --dim:#6d6c66; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#1b1b1a; --on:#33322f; --text:#ecebe6; --dim:#9b9a93; } }
+  body { margin:0; height:40px; display:flex; align-items:center; justify-content:center; gap:4px; background:var(--bg); font:13px -apple-system,system-ui,sans-serif; -webkit-app-region:drag; user-select:none }
+  button { -webkit-app-region:no-drag; font:inherit; border:0; border-radius:6px; padding:4px 16px; background:transparent; color:var(--dim); cursor:pointer }
+  button[aria-selected="true"] { background:var(--on); color:var(--text); font-weight:600 }
+  #status { position:absolute; right:12px; color:var(--dim); max-width:35%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+</style>
+</head>
+<body>
+  <button data-tab="docs" role="tab" title="⌘⌥1">Docs</button>
+  <button data-tab="code" role="tab" title="⌘⌥2">Code</button>
+  <span id="status">Starting…</span>
+<script>
+  const buttons = [...document.querySelectorAll('button')];
+  buttons.forEach(button => (button.onclick = () => window.inkwell.select(button.dataset.tab)));
+  window.inkwell.onState(({ tab, status }) => {
+    buttons.forEach(b => b.setAttribute('aria-selected', String(b.dataset.tab === tab)));
+    document.getElementById('status').textContent = status;
+    document.getElementById('status').title = status;
+  });
+</script>
+</body>
+</html>

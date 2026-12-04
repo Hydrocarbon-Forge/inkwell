@@ -1,0 +1,2 @@
+AFFiNE https://github.com/toeverything/AFFiNE a269b1f9b0c1ee66bc3697b40ec07ab2d0f1e2cc
+t3code https://github.com/pingdotgg/t3code bf0694e4c49b0f26632f40acb00f13d2e3465256

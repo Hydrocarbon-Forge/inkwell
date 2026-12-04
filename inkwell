@@ -1,0 +1,92 @@
+#!/bin/bash
+# Inkwell: ./inkwell build | app | open | start
+#
+# AFFiNE and T3 Code are not stored here. "build" downloads each at the exact
+# commit in UPSTREAM.txt and applies the small patch in patches/.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+APP="${INKWELL_APP:-$HOME/Applications/Inkwell.app}"
+
+node_check() {
+  command -v node >/dev/null || { echo "Node.js 24 or newer is required"; exit 1; }
+  node -e 'process.exit(+process.versions.node.split(".")[0] >= 24 ? 0 : 1)' ||
+    { echo "Node.js 24 or newer is required"; exit 1; }
+}
+
+# Downloads one upstream project at its pinned commit and patches it.
+fetch_upstream() {
+  local name="$1" label="$2" url sha dir
+  url="$(awk -v n="$label" '$1==n{print $2}' "$ROOT/UPSTREAM.txt")"
+  sha="$(awk -v n="$label" '$1==n{print $3}' "$ROOT/UPSTREAM.txt")"
+  dir="$ROOT/$name"
+  if [ -f "$dir/.inkwell-patched" ] && [ "$(cat "$dir/.inkwell-patched")" = "$sha" ]; then
+    return
+  fi
+  if [ -e "$dir" ] && [ ! -f "$dir/.inkwell-patched" ] && [ ! -d "$dir/.git" ]; then
+    echo "$dir exists and was not made by this script. Move it away first."; exit 1
+  fi
+  echo "== Downloading $label at ${sha:0:10}"
+  mkdir -p "$dir"
+  [ -d "$dir/.git" ] || git -C "$dir" init -q
+  git -C "$dir" fetch -q --depth 1 "$url" "$sha"
+  git -C "$dir" checkout -qf FETCH_HEAD
+  git -C "$dir" clean -qfd
+  git -C "$dir" apply --whitespace=nowarn "$ROOT/patches/$name.patch"
+  echo "$sha" >"$dir/.inkwell-patched"
+}
+
+build() {
+  node_check
+  command -v git >/dev/null || { echo "git is required"; exit 1; }
+  local node22
+  node22="$(brew --prefix node@22 2>/dev/null)/bin"
+  [ -x "$node22/node" ] || { echo "Run first: brew install node@22"; exit 1; }
+  fetch_upstream affine AFFiNE
+  fetch_upstream t3code t3code
+  echo "== Docs (AFFiNE)"
+  (
+    cd "$ROOT/affine"
+    export PATH="$node22:$PATH" HUSKY=0
+    corepack yarn install
+    GITHUB_SHA="$(awk '/^AFFiNE/{print $3}' "$ROOT/UPSTREAM.txt")" BUILD_TYPE=stable PUBLIC_PATH=/ \
+      corepack yarn affine build -p @affine/web
+  )
+  echo "== Code (t3code)"
+  (
+    cd "$ROOT/t3code"
+    corepack pnpm install
+    corepack pnpm exec vp run --filter t3 build
+    cd apps/desktop && node scripts/ensure-electron-runtime.mjs
+  )
+  mkdir -p "$ROOT/.inkwell-data"
+  command -v node >"$ROOT/.inkwell-data/node-path"
+  install_app
+}
+
+install_app() {
+  local electron
+  electron="$(cd "$ROOT/t3code/apps/desktop" && node -e 'console.log(require("electron"))')"
+  electron="${electron%/Contents/MacOS/Electron}"
+  mkdir -p "$(dirname "$APP")"
+  rm -rf "$APP"
+  cp -R "$electron" "$APP"
+  mkdir -p "$APP/Contents/Resources/app"
+  printf '{"name":"inkwell","version":"0.1.0","main":"main.cjs"}\n' >"$APP/Contents/Resources/app/package.json"
+  node -e 'require("fs").writeFileSync(process.argv[1], `require(${JSON.stringify(process.argv[2])});\n`)' \
+    "$APP/Contents/Resources/app/main.cjs" "$ROOT/desktop/main.cjs"
+  local plist="$APP/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleName Inkwell" \
+    -c "Set :CFBundleDisplayName Inkwell" \
+    -c "Set :CFBundleIdentifier com.hydrocarbonforge.inkwell" "$plist"
+  codesign --force --deep --sign - "$APP"
+  echo "Installed $APP"
+}
+
+case "${1:-open}" in
+  build) build ;;
+  app) node_check; install_app ;;
+  open) [ -d "$APP" ] || { echo "Run ./inkwell build first"; exit 1; }; open "$APP" ;;
+  start) node_check; exec node "$ROOT/hub/cli.mjs" ;;
+  *) echo "Usage: ./inkwell build | app | open | start"; exit 1 ;;
+esac

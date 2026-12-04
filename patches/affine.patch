@@ -1,0 +1,772 @@
+diff --git a/packages/frontend/core/src/blocksuite/ai/provider/setup-provider.tsx b/packages/frontend/core/src/blocksuite/ai/provider/setup-provider.tsx
+index 7315f79..61447ff 100644
+--- a/packages/frontend/core/src/blocksuite/ai/provider/setup-provider.tsx
++++ b/packages/frontend/core/src/blocksuite/ai/provider/setup-provider.tsx
+@@ -1,6 +1,7 @@
+ import { toggleGeneralAIOnboarding } from '@affine/core/components/affine/ai-onboarding/apis';
+ import type { AuthAccountInfo, AuthService } from '@affine/core/modules/cloud';
+ import type { GlobalDialogService } from '@affine/core/modules/dialogs';
++import { isInkwell } from '@affine/core/modules/inkwell';
+ 
+ import type { AIRequestService } from '../runtime/request';
+ import { setAIRequestService } from '../runtime/request';
+@@ -9,7 +10,11 @@ import { AIProvider } from './ai-provider';
+ import { setupTracker } from './tracker';
+ 
+ function toAIUserInfo(account: AuthAccountInfo | null) {
+-  if (!account) return null;
++  if (!account) {
++    return isInkwell
++      ? { avatarUrl: '', email: '', id: 'inkwell', name: 'You' }
++      : null;
++  }
+   return {
+     avatarUrl: account.avatar ?? '',
+     email: account.email ?? '',
+@@ -61,7 +66,11 @@ export function setupAIProvider(
+     },
+   });
+ 
+-  AIProvider.provide('onboarding', toggleGeneralAIOnboarding);
++  // No AFFiNE AI terms or upsell dialog: the AI here is your own.
++  AIProvider.provide(
++    'onboarding',
++    isInkwell ? () => {} : toggleGeneralAIOnboarding
++  );
+ 
+   const disposeRequestLoginHandler = AIAppEvents.requestLogin.subscribe(() => {
+     globalDialogService.open('sign-in', {});
+diff --git a/packages/frontend/core/src/blocksuite/ai/runtime/request/service.ts b/packages/frontend/core/src/blocksuite/ai/runtime/request/service.ts
+index 197e752..eec5254 100644
+--- a/packages/frontend/core/src/blocksuite/ai/runtime/request/service.ts
++++ b/packages/frontend/core/src/blocksuite/ai/runtime/request/service.ts
+@@ -11,6 +11,8 @@ import {
+ } from '@affine/graphql';
+ import { Subject } from 'rxjs';
+ 
++import { isInkwell } from '../../../../modules/inkwell';
++import { InkwellCopilotClient } from '../../../../modules/inkwell/request-service';
+ import type { ActionEventType } from '../../provider';
+ import {
+   type AIActionId,
+@@ -364,6 +366,10 @@ export function createAIRequestService(
+   realtime: Pick<NbstoreService['realtime'], 'request'>,
+   syncSelectedSources?: (docIds: string[]) => Promise<void>
+ ) {
++  if (isInkwell) {
++    // Every AI surface goes to the local hub, which reads docs from its mirror.
++    return new AIRequestService(new InkwellCopilotClient(), async () => {});
++  }
+   return new AIRequestService(
+     new CopilotClient(gql, eventSource, realtime),
+     syncSelectedSources
+diff --git a/packages/frontend/core/src/components/hooks/affine/use-enable-ai.ts b/packages/frontend/core/src/components/hooks/affine/use-enable-ai.ts
+index 1811534..976ebf7 100644
+--- a/packages/frontend/core/src/components/hooks/affine/use-enable-ai.ts
++++ b/packages/frontend/core/src/components/hooks/affine/use-enable-ai.ts
+@@ -1,5 +1,6 @@
+ import { ServerService } from '@affine/core/modules/cloud';
+ import { FeatureFlagService } from '@affine/core/modules/feature-flag';
++import { isInkwell } from '@affine/core/modules/inkwell';
+ import { useLiveData, useService } from '@toeverything/infra';
+ 
+ export const useEnableAI = () => {
+@@ -10,5 +11,6 @@ export const useEnableAI = () => {
+   const serverConfig = useLiveData(serverService.server.features$);
+   const aiConfig = serverConfig.copilot;
+ 
+-  return aiFeature && aiConfig;
++  // Inkwell brings its own AI, so no AFFiNE server is needed.
++  return aiFeature && (aiConfig || isInkwell);
+ };
+diff --git a/packages/frontend/core/src/components/providers/workspace-side-effects.tsx b/packages/frontend/core/src/components/providers/workspace-side-effects.tsx
+index 3b9e9d4..466a9c6 100644
+--- a/packages/frontend/core/src/components/providers/workspace-side-effects.tsx
++++ b/packages/frontend/core/src/components/providers/workspace-side-effects.tsx
+@@ -1,3 +1,5 @@
++import { isInkwell } from '@affine/core/modules/inkwell';
++import { startDocBridge } from '@affine/core/modules/inkwell/doc-bridge';
+ import { notify, toast } from '@affine/component';
+ import {
+   pushGlobalLoadingEventAtom,
+@@ -199,6 +201,11 @@ export const WorkspaceSideEffects = () => {
+     authService,
+   ]);
+ 
++  useEffect(() => {
++    if (!isInkwell) return;
++    return startDocBridge(currentWorkspace, docsService);
++  }, [currentWorkspace, docsService]);
++
+   useRegisterWorkspaceCommands();
+   useRegisterNavigationCommands();
+   useRegisterFindInPageCommands();
+diff --git a/packages/frontend/core/src/components/root-app-sidebar/index.tsx b/packages/frontend/core/src/components/root-app-sidebar/index.tsx
+index d522ee2..18e1efe 100644
+--- a/packages/frontend/core/src/components/root-app-sidebar/index.tsx
++++ b/packages/frontend/core/src/components/root-app-sidebar/index.tsx
+@@ -13,6 +13,7 @@ import { ExternalMenuLinkItem } from '@affine/core/modules/app-sidebar/views/men
+ import { AuthService, ServerService } from '@affine/core/modules/cloud';
+ import { WorkspaceDialogService } from '@affine/core/modules/dialogs';
+ import { FeatureFlagService } from '@affine/core/modules/feature-flag';
++import { isInkwell } from '@affine/core/modules/inkwell';
+ import { CMDKQuickSearchService } from '@affine/core/modules/quicksearch/services/cmdk';
+ import type { Workspace } from '@affine/core/modules/workspace';
+ import { useI18n } from '@affine/i18n';
+@@ -103,7 +104,7 @@ const AIChatButton = () => {
+     workbench.location$.selector(location => location.pathname === '/chat')
+   );
+ 
+-  if (!enableAI || !serverFeatures?.copilot) {
++  if (!enableAI || (!serverFeatures?.copilot && !isInkwell)) {
+     return null;
+   }
+ 
+@@ -193,14 +194,14 @@ export const RootAppSidebar = memo((): ReactElement => {
+         <div className={workspaceAndUserWrapper}>
+           <div className={workspaceWrapper}>
+             <WorkspaceNavigator
+-              showEnableCloudButton
++              showEnableCloudButton={!isInkwell}
+               showSyncStatus
+               open={workspaceSelectorOpen}
+               onOpenChange={onWorkspaceSelectorOpenChange}
+               dense
+             />
+           </div>
+-          <UserInfo />
++          {isInkwell ? null : <UserInfo />}
+         </div>
+         <div className={quickSearchAndNewPage}>
+           <QuickSearchInput
+@@ -244,18 +245,26 @@ export const RootAppSidebar = memo((): ReactElement => {
+           >
+             <span data-testid="import-modal-trigger">{t['Import']()}</span>
+           </MenuItem>
+-          <InviteMembersButton />
+-          <TemplateDocEntrance />
+-          <ExternalMenuLinkItem
+-            href="https://affine.pro/blog/tag/release-note"
+-            icon={<JournalIcon />}
+-            label={t['com.affine.app-sidebar.learn-more']()}
+-          />
++          {isInkwell ? null : (
++            <>
++              <InviteMembersButton />
++              <TemplateDocEntrance />
++              <ExternalMenuLinkItem
++                href="https://affine.pro/blog/tag/release-note"
++                icon={<JournalIcon />}
++                label={t['com.affine.app-sidebar.learn-more']()}
++              />
++            </>
++          )}
+         </CollapsibleSection>
+       </SidebarScrollableContainer>
+       <SidebarContainer className={bottomContainer}>
+         <SidebarAudioPlayer />
+-        {BUILD_CONFIG.isElectron ? <UpdaterButton /> : <AppDownloadButton />}
++        {isInkwell ? null : BUILD_CONFIG.isElectron ? (
++          <UpdaterButton />
++        ) : (
++          <AppDownloadButton />
++        )}
+       </SidebarContainer>
+     </AppSidebar>
+   );
+diff --git a/packages/frontend/core/src/components/top-tip.tsx b/packages/frontend/core/src/components/top-tip.tsx
+index 98b1dbe..9230158 100644
+--- a/packages/frontend/core/src/components/top-tip.tsx
++++ b/packages/frontend/core/src/components/top-tip.tsx
+@@ -1,4 +1,5 @@
+ import { BrowserWarning, LocalDemoTips } from '@affine/component/affine-banner';
++import { isInkwell } from '@affine/core/modules/inkwell';
+ import { Trans, useI18n } from '@affine/i18n';
+ import { useLiveData, useService } from '@toeverything/infra';
+ import { useCallback, useState } from 'react';
+@@ -73,6 +74,8 @@ export const TopTip = ({
+     globalDialogService.open('sign-in', {});
+   }, [globalDialogService]);
+ 
++  if (isInkwell) return null;
++
+   if (
+     !BUILD_CONFIG.isElectron &&
+     showLocalDemoTips &&
+diff --git a/packages/frontend/core/src/components/workspace-selector/user-with-workspace-list/workspace-list/index.tsx b/packages/frontend/core/src/components/workspace-selector/user-with-workspace-list/workspace-list/index.tsx
+index 44f589b..922caea 100644
+--- a/packages/frontend/core/src/components/workspace-selector/user-with-workspace-list/workspace-list/index.tsx
++++ b/packages/frontend/core/src/components/workspace-selector/user-with-workspace-list/workspace-list/index.tsx
+@@ -7,6 +7,7 @@ import { useNavigateHelper } from '@affine/core/components/hooks/use-navigate-he
+ import type { AuthAccountInfo, Server } from '@affine/core/modules/cloud';
+ import { AuthService, ServersService } from '@affine/core/modules/cloud';
+ import { GlobalDialogService } from '@affine/core/modules/dialogs';
++import { isInkwell } from '@affine/core/modules/inkwell';
+ import { GlobalContextService } from '@affine/core/modules/global-context';
+ import {
+   type WorkspaceMetadata,
+@@ -180,7 +181,7 @@ const CloudWorkSpaceList = ({
+         onDeleteServer={handleDeleteServer}
+         onSignOut={handleSignOut}
+       />
+-      {accountStatus === 'unauthenticated' ? (
++      {accountStatus === 'unauthenticated' && !isInkwell ? (
+         <MenuItem key="sign-in" onClick={handleSignIn}>
+           <div className={styles.signInMenuItemContent}>
+             <div className={styles.signInIconWrapper}>
+@@ -289,20 +290,24 @@ export const AFFiNEWorkspaceList = ({
+   return (
+     <>
+       {/* 1. affine-cloud */}
+-      <FrameworkScope
+-        key={affineCloudServer.id}
+-        scope={affineCloudServer.scope}
+-      >
+-        <CloudWorkSpaceList
+-          server={affineCloudServer}
+-          workspaces={cloudWorkspaces.filter(
+-            ({ flavour }) => flavour === affineCloudServer.id
++      {isInkwell ? null : (
++        <>
++          <FrameworkScope
++            key={affineCloudServer.id}
++            scope={affineCloudServer.scope}
++          >
++            <CloudWorkSpaceList
++              server={affineCloudServer}
++              workspaces={cloudWorkspaces.filter(
++                ({ flavour }) => flavour === affineCloudServer.id
++              )}
++              onClickWorkspace={handleClickWorkspace}
++            />
++          </FrameworkScope>
++          {(localWorkspaces.length > 0 || selfhostServers.length > 0) && (
++            <Divider size="thinner" className={styles.serverDivider} />
+           )}
+-          onClickWorkspace={handleClickWorkspace}
+-        />
+-      </FrameworkScope>
+-      {(localWorkspaces.length > 0 || selfhostServers.length > 0) && (
+-        <Divider size="thinner" className={styles.serverDivider} />
++        </>
+       )}
+ 
+       {/* 2. local */}
+@@ -332,7 +337,7 @@ export const AFFiNEWorkspaceList = ({
+           )}
+         </FrameworkScope>
+       ))}
+-      <AddServer />
++      {isInkwell ? null : <AddServer />}
+       <Divider size="thinner" />
+     </>
+   );
+diff --git a/packages/frontend/core/src/desktop/dialogs/setting/general-setting/index.tsx b/packages/frontend/core/src/desktop/dialogs/setting/general-setting/index.tsx
+index 33436fa..5d4f6c3 100644
+--- a/packages/frontend/core/src/desktop/dialogs/setting/general-setting/index.tsx
++++ b/packages/frontend/core/src/desktop/dialogs/setting/general-setting/index.tsx
+@@ -1,6 +1,7 @@
+ import { UserFeatureService } from '@affine/core/modules/cloud/services/user-feature';
+ import type { SettingTab } from '@affine/core/modules/dialogs/constant';
+ import { FeatureFlagService } from '@affine/core/modules/feature-flag';
++import { isInkwell } from '@affine/core/modules/inkwell';
+ import { MeetingSettingsService } from '@affine/core/modules/media/services/meeting-settings';
+ import { useI18n } from '@affine/i18n';
+ import {
+@@ -108,7 +109,7 @@ export const useGeneralSettingList = (): GeneralSettingList => {
+       });
+     }
+ 
+-    if (hasPaymentFeature) {
++    if (hasPaymentFeature && !isInkwell) {
+       settings.splice(4, 0, {
+         key: 'plans',
+         title: t['com.affine.payment.title'](),
+diff --git a/packages/frontend/core/src/desktop/dialogs/setting/setting-sidebar/index.tsx b/packages/frontend/core/src/desktop/dialogs/setting/setting-sidebar/index.tsx
+index fc2672a..58e72f9 100644
+--- a/packages/frontend/core/src/desktop/dialogs/setting/setting-sidebar/index.tsx
++++ b/packages/frontend/core/src/desktop/dialogs/setting/setting-sidebar/index.tsx
+@@ -5,6 +5,7 @@ import { useCatchEventCallback } from '@affine/core/components/hooks/use-catch-e
+ import { AuthService } from '@affine/core/modules/cloud';
+ import { GlobalDialogService } from '@affine/core/modules/dialogs';
+ import type { SettingTab } from '@affine/core/modules/dialogs/constant';
++import { isInkwell } from '@affine/core/modules/inkwell';
+ import { type WorkspaceMetadata } from '@affine/core/modules/workspace';
+ import { useI18n } from '@affine/i18n';
+ import { track } from '@affine/track';
+@@ -215,7 +216,9 @@ export const SettingSidebar = ({
+         {t['com.affine.settingSidebar.title']()}
+       </div>
+ 
+-      {loginStatus === 'unauthenticated' ? <SignInButton /> : null}
++      {loginStatus === 'unauthenticated' && !isInkwell ? (
++        <SignInButton />
++      ) : null}
+       {loginStatus === 'authenticated' ? (
+         <Suspense>
+           <UserInfo
+diff --git a/packages/frontend/core/src/desktop/dialogs/setting/workspace-setting/license/index.tsx b/packages/frontend/core/src/desktop/dialogs/setting/workspace-setting/license/index.tsx
+index 73e4cc4..cf34b54 100644
+--- a/packages/frontend/core/src/desktop/dialogs/setting/workspace-setting/license/index.tsx
++++ b/packages/frontend/core/src/desktop/dialogs/setting/workspace-setting/license/index.tsx
+@@ -11,6 +11,7 @@ import {
+   SelfhostLicenseService,
+   WorkspaceSubscriptionService,
+ } from '@affine/core/modules/cloud';
++import { isInkwell } from '@affine/core/modules/inkwell';
+ import { WorkspacePermissionService } from '@affine/core/modules/permissions';
+ import { UrlService } from '@affine/core/modules/url';
+ import { WorkspaceService } from '@affine/core/modules/workspace';
+@@ -52,7 +53,9 @@ export const WorkspaceSettingLicense = ({
+       />
+       <SelfHostTeamPlan />
+       {workspace.flavour === 'local' ? (
+-        <EnableCloudPanel onCloseSetting={onCloseSetting} />
++        isInkwell ? null : (
++          <EnableCloudPanel onCloseSetting={onCloseSetting} />
++        )
+       ) : (
+         <>
+           <SelfHostTeamCard />
+diff --git a/packages/frontend/core/src/desktop/dialogs/setting/workspace-setting/members/index.tsx b/packages/frontend/core/src/desktop/dialogs/setting/workspace-setting/members/index.tsx
+index fcac315..28a299d 100644
+--- a/packages/frontend/core/src/desktop/dialogs/setting/workspace-setting/members/index.tsx
++++ b/packages/frontend/core/src/desktop/dialogs/setting/workspace-setting/members/index.tsx
+@@ -2,6 +2,7 @@ import { Button, Tooltip } from '@affine/component';
+ import { SettingRow } from '@affine/component/setting-components';
+ import { AffineErrorBoundary } from '@affine/core/components/affine/affine-error-boundary';
+ import { useWorkspaceInfo } from '@affine/core/components/hooks/use-workspace-info';
++import { isInkwell } from '@affine/core/modules/inkwell';
+ import { WorkspaceService } from '@affine/core/modules/workspace';
+ import { useI18n } from '@affine/i18n';
+ import { useService } from '@toeverything/infra';
+@@ -49,7 +50,9 @@ const MembersPanelLocal = ({
+           </SettingRow>
+         </div>
+       </Tooltip>
+-      <EnableCloudPanel onCloseSetting={onCloseSetting} />
++      {isInkwell ? null : (
++        <EnableCloudPanel onCloseSetting={onCloseSetting} />
++      )}
+     </div>
+   );
+ };
+diff --git a/packages/frontend/core/src/desktop/dialogs/setting/workspace-setting/preference/index.tsx b/packages/frontend/core/src/desktop/dialogs/setting/workspace-setting/preference/index.tsx
+index b30eb93..67e0ff0 100644
+--- a/packages/frontend/core/src/desktop/dialogs/setting/workspace-setting/preference/index.tsx
++++ b/packages/frontend/core/src/desktop/dialogs/setting/workspace-setting/preference/index.tsx
+@@ -5,6 +5,7 @@ import {
+ } from '@affine/component/setting-components';
+ import { useWorkspaceInfo } from '@affine/core/components/hooks/use-workspace-info';
+ import { WorkspaceServerService } from '@affine/core/modules/cloud';
++import { isInkwell } from '@affine/core/modules/inkwell';
+ import { WorkspaceService } from '@affine/core/modules/workspace';
+ import { UNTITLED_WORKSPACE_NAME } from '@affine/env/constant';
+ import { useI18n } from '@affine/i18n';
+@@ -57,9 +58,10 @@ export const WorkspaceSettingDetail = ({
+         >
+           <ProfilePanel />
+           <LabelsPanel />
+-          {workspace.flavour === 'local' && (
+-            <EnableCloudPanel onCloseSetting={onCloseSetting} />
+-          )}
++          {workspace.flavour === 'local' &&
++            (isInkwell ? null : (
++              <EnableCloudPanel onCloseSetting={onCloseSetting} />
++            ))}
+         </SettingRow>
+       </SettingWrapper>
+       <TemplateDocSetting />
+diff --git a/packages/frontend/core/src/desktop/dialogs/setting/workspace-setting/storage/index.tsx b/packages/frontend/core/src/desktop/dialogs/setting/workspace-setting/storage/index.tsx
+index 463b753..414772a 100644
+--- a/packages/frontend/core/src/desktop/dialogs/setting/workspace-setting/storage/index.tsx
++++ b/packages/frontend/core/src/desktop/dialogs/setting/workspace-setting/storage/index.tsx
+@@ -2,6 +2,7 @@ import {
+   SettingHeader,
+   SettingWrapper,
+ } from '@affine/component/setting-components';
++import { isInkwell } from '@affine/core/modules/inkwell';
+ import { WorkspacePermissionService } from '@affine/core/modules/permissions';
+ import { WorkspaceService } from '@affine/core/modules/workspace';
+ import { useI18n } from '@affine/i18n';
+@@ -35,7 +36,9 @@ export const WorkspaceSettingStorage = ({
+       />
+       {workspace.flavour === 'local' ? (
+         <>
+-          <EnableCloudPanel onCloseSetting={onCloseSetting} />{' '}
++          {isInkwell ? null : (
++            <EnableCloudPanel onCloseSetting={onCloseSetting} />
++          )}{' '}
+           {BUILD_CONFIG.isElectron &&
+             BUILD_CONFIG.appBuildType === 'canary' && (
+               <SettingWrapper>
+diff --git a/packages/frontend/core/src/desktop/pages/workspace/detail-page/detail-page-header.tsx b/packages/frontend/core/src/desktop/pages/workspace/detail-page/detail-page-header.tsx
+index 5ab599e..e2718b6 100644
+--- a/packages/frontend/core/src/desktop/pages/workspace/detail-page/detail-page-header.tsx
++++ b/packages/frontend/core/src/desktop/pages/workspace/detail-page/detail-page-header.tsx
+@@ -19,6 +19,7 @@ import { HeaderDivider } from '@affine/core/components/pure/header';
+ import { DocService } from '@affine/core/modules/doc';
+ import { DocDisplayMetaService } from '@affine/core/modules/doc-display-meta';
+ import { EditorService } from '@affine/core/modules/editor';
++import { isInkwell } from '@affine/core/modules/inkwell';
+ import { JournalService } from '@affine/core/modules/journal';
+ import { SharePageButton } from '@affine/core/modules/share-menu';
+ import { TemplateDocService } from '@affine/core/modules/template-doc';
+@@ -141,7 +142,9 @@ export function JournalPageHeader({
+         />
+       </div>
+       {page && !hideShare ? (
+-        <SharePageButton workspace={workspace} page={page} />
++        isInkwell ? null : (
++          <SharePageButton workspace={workspace} page={page} />
++        )
+       ) : null}
+     </Header>
+   );
+@@ -221,7 +224,9 @@ export function NormalPageHeader({
+       {!hidePresent ? <DetailPageHeaderPresentButton /> : null}
+ 
+       {page && !hideShare ? (
+-        <SharePageButton workspace={workspace} page={page} />
++        isInkwell ? null : (
++          <SharePageButton workspace={workspace} page={page} />
++        )
+       ) : null}
+ 
+       {showDivider ? (
+diff --git a/packages/frontend/core/src/modules/inkwell/doc-bridge.ts b/packages/frontend/core/src/modules/inkwell/doc-bridge.ts
+new file mode 100644
+index 0000000..49e4259
+--- /dev/null
++++ b/packages/frontend/core/src/modules/inkwell/doc-bridge.ts
+@@ -0,0 +1,152 @@
++// Mirrors this workspace's docs to the hub as Markdown and applies the edits
++// agents ask for.
++import { extractMarkdownFromDoc } from '@affine/core/blocksuite/ai/utils/extract';
++import { getStoreManager } from '@affine/core/blocksuite/manager/store';
++import type { DocsService } from '@affine/core/modules/doc';
++import {
++  getAFFiNEWorkspaceSchema,
++  type Workspace,
++} from '@affine/core/modules/workspace';
++import { MarkdownTransformer } from '@blocksuite/affine/widgets/linked-doc';
++
++import { inkwellApi } from './index';
++
++const SCAN_MS = 4000;
++
++type Op =
++  | { id: string; type: 'create'; title: string; markdown: string }
++  | {
++      id: string;
++      type: 'append';
++      docId: string;
++      workspaceId: string;
++      markdown: string;
++    };
++
++export function startDocBridge(workspace: Workspace, docs: DocsService) {
++  const seen = new Map<string, string>();
++  let stopped = false;
++  let pruned = false;
++  let timer: ReturnType<typeof setTimeout> | undefined;
++
++  // Notes live only on this machine, so they must never be evicted to free space.
++  navigator.storage?.persist().catch(console.warn);
++
++  async function withDoc<T>(docId: string, use: (store: any) => Promise<T>) {
++    const { doc, release } = docs.open(docId);
++    const done = doc.addPriorityLoad(10);
++    try {
++      await doc.waitForSyncReady();
++      const store = doc.blockSuiteDoc;
++      if (!store.loaded) store.load();
++      return await use(store);
++    } finally {
++      done();
++      release();
++    }
++  }
++
++  async function push(docId: string, title: string, tags: string[]) {
++    const markdown = await withDoc(docId, extractMarkdownFromDoc);
++    await inkwellApi('docs/sync', {
++      docs: [{ workspaceId: workspace.id, docId, title, tags, markdown }],
++    });
++  }
++
++  async function scan() {
++    const metas = workspace.docCollection.meta.docMetas;
++    const live = new Set<string>();
++    for (const meta of metas) {
++      if (stopped) return;
++      if ((meta as { trash?: boolean }).trash) continue;
++      live.add(meta.id);
++      const updated = (meta as { updatedDate?: number }).updatedDate ?? 0;
++      const version = `${updated}:${meta.title}:${(meta.tags ?? []).join()}`;
++      if (seen.get(meta.id) === version) continue;
++      try {
++        await push(meta.id, meta.title, meta.tags ?? []);
++        seen.set(meta.id, version);
++      } catch (error) {
++        console.warn('Inkwell could not mirror a doc', meta.id, error);
++      }
++    }
++    // An empty list can mean the workspace has not loaded yet, so never prune on it.
++    if (!pruned && live.size > 0) {
++      await inkwellApi('docs/prune', {
++        workspaceId: workspace.id,
++        docIds: [...live],
++      });
++      pruned = true;
++    }
++    for (const docId of seen.keys()) {
++      if (live.has(docId)) continue;
++      await inkwellApi('docs/sync', {
++        docs: [{ workspaceId: workspace.id, docId, deleted: true }],
++      });
++      seen.delete(docId);
++    }
++  }
++
++  async function loop() {
++    try {
++      await scan();
++    } catch (error) {
++      console.warn('Inkwell doc sync failed', error);
++    }
++    if (!stopped) timer = setTimeout(startLoop, SCAN_MS);
++  }
++
++  function startLoop() {
++    loop().catch(error => console.warn('Inkwell doc sync stopped', error));
++  }
++
++  async function apply(op: Op) {
++    const extensions = getStoreManager().config.init().value.get('store');
++    if (op.type === 'create') {
++      const docId = await MarkdownTransformer.importMarkdownToDoc({
++        collection: workspace.docCollection,
++        schema: getAFFiNEWorkspaceSchema(),
++        markdown: op.markdown,
++        fileName: op.title,
++        extensions,
++      });
++      if (!docId) throw new Error('AFFiNE could not create the document');
++      return docId;
++    }
++    if (op.workspaceId !== workspace.id) {
++      throw new Error('Open the workspace that holds this document first.');
++    }
++    await withDoc(op.docId, async store => {
++      const note = store.getBlocksByFlavour('affine:note').at(-1);
++      if (!note) throw new Error('This document has no text area to add to.');
++      await MarkdownTransformer.importMarkdownToBlock({
++        doc: store,
++        markdown: op.markdown,
++        blockId: note.id,
++        extensions,
++      });
++    });
++    seen.delete(op.docId);
++    return op.docId;
++  }
++
++  const events = new EventSource('/inkwell/api/ops');
++  events.addEventListener('op', event => {
++    const op = JSON.parse((event as MessageEvent).data) as Op;
++    apply(op)
++      .then(
++        docId => inkwellApi('docs/ack', { id: op.id, docId }),
++        error =>
++          inkwellApi('docs/ack', { id: op.id, error: String(error.message) })
++      )
++      .catch(error => console.warn('Inkwell could not confirm', error));
++  });
++
++  startLoop();
++
++  return () => {
++    stopped = true;
++    clearTimeout(timer);
++    events.close();
++  };
++}
+diff --git a/packages/frontend/core/src/modules/inkwell/index.ts b/packages/frontend/core/src/modules/inkwell/index.ts
+new file mode 100644
+index 0000000..f214e2d
+--- /dev/null
++++ b/packages/frontend/core/src/modules/inkwell/index.ts
+@@ -0,0 +1,19 @@
++// Inkwell integration. Everything here is inert unless the page was served by
++// the Inkwell hub, which marks it with <meta name="inkwell">.
++export const isInkwell =
++  typeof document !== 'undefined' &&
++  !!document.querySelector('meta[name="inkwell"]');
++
++export async function inkwellApi<T>(route: string, body?: unknown): Promise<T> {
++  const response = await fetch(`/inkwell/api/${route}`, {
++    method: body === undefined ? 'GET' : 'POST',
++    headers:
++      body === undefined ? undefined : { 'content-type': 'application/json' },
++    body: body === undefined ? undefined : JSON.stringify(body),
++  });
++  const result = await response.json();
++  if (!response.ok) {
++    throw new Error(result?.error ?? `Inkwell error ${response.status}`);
++  }
++  return result as T;
++}
+diff --git a/packages/frontend/core/src/modules/inkwell/request-service.ts b/packages/frontend/core/src/modules/inkwell/request-service.ts
+new file mode 100644
+index 0000000..91bc535
+--- /dev/null
++++ b/packages/frontend/core/src/modules/inkwell/request-service.ts
+@@ -0,0 +1,117 @@
++// Sends AFFiNE's AI panel to the Inkwell hub instead of an AFFiNE server.
++import {
++  CopilotClient,
++  Endpoint,
++} from '@affine/core/blocksuite/ai/runtime/request/copilot-client';
++
++import { inkwellApi } from './index';
++
++const post = <T>(route: string, body: unknown) => inkwellApi<T>(route, body);
++
++export class InkwellCopilotClient extends CopilotClient {
++  constructor() {
++    super(
++      () => Promise.reject(new Error('Not available in Inkwell')),
++      url => new EventSource(url)
++    );
++  }
++
++  override async createSession(options: any) {
++    const session = await post<any>('sessions/create', options);
++    return session.sessionId;
++  }
++
++  override async createSessionWithHistory(options: any) {
++    return await post<any>('sessions/create', options);
++  }
++
++  override async updateSession(options: any) {
++    return await post<string>('sessions/update', options);
++  }
++
++  override async forkSession(options: any) {
++    return await post<string>('sessions/fork', options);
++  }
++
++  override async cleanupSessions(input: any) {
++    return await post<string[]>('sessions/cleanup', input);
++  }
++
++  override async createMessage(options: any) {
++    return await post<string>('sessions/message', {
++      sessionId: options.sessionId,
++      content: options.content,
++      params: options.params,
++      attachments: options.attachments,
++    });
++  }
++
++  override async getSession(_workspaceId: string, sessionId: string) {
++    return await post<any>('sessions/get', { sessionId });
++  }
++
++  override async getSessions(
++    workspaceId: string,
++    _pagination: unknown,
++    docId?: string,
++    options?: any
++  ) {
++    return await post<any[]>('sessions/list', {
++      ...options,
++      workspaceId,
++      docId,
++    });
++  }
++
++  override async getRecentSessions(
++    workspaceId: string,
++    limit?: number,
++    offset?: number
++  ) {
++    return await post<any[]>('sessions/list', { workspaceId, limit, offset });
++  }
++
++  override async getHistories(
++    workspaceId: string,
++    pagination: any,
++    docId?: string,
++    options?: any
++  ) {
++    return await post<any[]>('sessions/list', {
++      ...options,
++      workspaceId,
++      docId,
++      limit: pagination?.first,
++      offset: pagination?.offset,
++    });
++  }
++
++  override async getHistoryIds(
++    workspaceId: string,
++    pagination: any,
++    docId?: string,
++    options?: any
++  ) {
++    return await this.getHistories(workspaceId, pagination, docId, options);
++  }
++
++  override chatTextStream(
++    { sessionId, messageId, retry }: any,
++    endpoint = Endpoint.StreamObject
++  ) {
++    const query = this.paramsToQueryString({
++      messageId,
++      retry,
++      endpoint: String(endpoint),
++    });
++    return this.eventSource(`/inkwell/api/chat/${sessionId}?${query}`);
++  }
++
++  override imagesStream(sessionId: string, messageId?: string) {
++    return this.chatTextStream({ sessionId, messageId }, Endpoint.Images);
++  }
++
++  override async getEmbeddingStatus() {
++    return { total: 0, embedded: 0 };
++  }
++}
+diff --git a/packages/frontend/core/src/utils/first-app-data.ts b/packages/frontend/core/src/utils/first-app-data.ts
+index a875cfe..68ff840 100644
+--- a/packages/frontend/core/src/utils/first-app-data.ts
++++ b/packages/frontend/core/src/utils/first-app-data.ts
+@@ -1,6 +1,7 @@
+ // the following import is used to ensure the block suite editor effects are run
+ import '../blocksuite/block-suite-editor';
+ 
++import { isInkwell } from '@affine/core/modules/inkwell';
+ import { DebugLogger } from '@affine/debug';
+ import { DEFAULT_WORKSPACE_NAME } from '@affine/env/constant';
+ import onboardingUrl from '@affine/templates/onboarding.zip';
+@@ -21,6 +22,8 @@ export async function buildShowcaseWorkspace(
+   const meta = await workspacesService.create(flavour, async docCollection => {
+     docCollection.meta.initialize();
+     docCollection.doc.getMap('meta').set('name', workspaceName);
++    // Inkwell starts workspaces empty, with no sample content.
++    if (isInkwell) return;
+     const blob = await (await fetch(onboardingUrl)).blob();
+ 
+     await ZipTransformer.importDocs(
+@@ -86,7 +89,7 @@ export function createFirstAppData(workspacesService: WorkspacesService) {
+   firstAppDataPromise ??= buildShowcaseWorkspace(
+     workspacesService,
+     'local',
+-    DEFAULT_WORKSPACE_NAME
++    isInkwell ? 'My Workspace' : DEFAULT_WORKSPACE_NAME
+   ).finally(() => {
+     firstAppDataPromise = undefined;
+   });
