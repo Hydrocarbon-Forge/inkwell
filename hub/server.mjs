@@ -4,6 +4,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, normalize, sep } from 'node:path';
+import { pipeline } from 'node:stream';
 
 import { ORIGIN, PORT, TOKEN, WEB_DIST } from './config.mjs';
 import { completeOp, listDocs, pruneDocs, subscribeOps, syncDoc } from './docs.mjs';
@@ -36,7 +37,7 @@ const MIME = {
 const sameSecret = value => {
   const a = Buffer.from(value ?? '');
   const b = Buffer.from(TOKEN);
-  return a.length === b.length && timingSafeEqual(a, b);
+  return a.length > 0 && a.length === b.length && timingSafeEqual(a, b);
 };
 
 const cookieOk = req =>
@@ -158,7 +159,7 @@ function serveStatic(res, pathname) {
   if (file !== WEB_DIST && !file.startsWith(WEB_DIST + sep)) return json(res, 403, null);
   if (relative && existsSync(file) && statSync(file).isFile() && extname(file) !== '.html') {
     res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' });
-    return createReadStream(file).pipe(res);
+    return pipeline(createReadStream(file), res, () => {});
   }
   const index = join(WEB_DIST, 'index.html');
   if (!existsSync(index)) {

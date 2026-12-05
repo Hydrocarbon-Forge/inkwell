@@ -14,8 +14,12 @@ const fileOf = id => {
 const sessions = new Map();
 for (const name of readdirSync(DIR)) {
   if (!name.endsWith('.json')) continue;
-  const session = readJson(join(DIR, name), null);
-  if (session) sessions.set(session.sessionId, session);
+  try {
+    const session = readJson(join(DIR, name), null);
+    if (session) sessions.set(session.sessionId, session);
+  } catch (error) {
+    console.error(`[inkwell] skipped damaged chat ${name}: ${error.message}`);
+  }
 }
 
 const now = () => new Date().toISOString();
@@ -114,10 +118,13 @@ export function addMessage(session, message) {
     createdAt: now(),
     ...message,
   };
-  session.messages.push(full);
-  if (!session.title && full.role === 'user' && full.content) {
-    session.title = full.content.slice(0, 60);
+  // The caller may hold an older copy: the chat can be changed or deleted meanwhile.
+  const current = sessions.get(session.sessionId);
+  if (!current) return full;
+  current.messages.push(full);
+  if (!current.title && full.role === 'user' && full.content) {
+    current.title = full.content.slice(0, 60);
   }
-  save(session);
+  save(current);
   return full;
 }

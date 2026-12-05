@@ -111,6 +111,50 @@ test('Docs chat runs on the model chosen in Code', async () => {
   assert.deepEqual(saved.messages.map(m => m.role), ['user', 'assistant']);
 });
 
+test('stray output from the AI tool is skipped', async () => {
+  const original = readFileSync(join(bin, 'claude'), 'utf8');
+  writeFileSync(join(bin, 'claude'), original.replace('console.log(JSON', "console.log('{not json');\nconsole.log(JSON"));
+  const session = await (await api('sessions/create', { workspaceId: 'w2', promptName: 'Chat With AFFiNE AI' })).json();
+  await api('sessions/message', { sessionId: session.sessionId, content: 'hi' });
+  const stream = await (await api(`chat/${session.sessionId}`)).text();
+  writeFileSync(join(bin, 'claude'), original);
+  assert.match(stream, /hello from/);
+  assert.doesNotMatch(stream, /AI error/);
+});
+
+test('a bad request body is a 400', async () => {
+  const response = await fetch(`${origin}/inkwell/api/docs/sync`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: '{nope',
+  });
+  assert.equal(response.status, 400);
+});
+
+test('a damaged key or chat file neither opens the door nor stops the start', async () => {
+  const broken = mkdtempSync(join(tmpdir(), 'inkwell-broken-'));
+  mkdirSync(join(broken, 'sessions'));
+  writeFileSync(join(broken, 'token'), '');
+  writeFileSync(join(broken, 'sessions/bad.json'), '{half');
+  writeFileSync(join(broken, 'docs-index.json'), '{half');
+  const other = spawn(process.execPath, [fileURLToPath(new URL('../server.mjs', import.meta.url))], {
+    env: { ...process.env, INKWELL_HOME: broken, INKWELL_PORT: String(port + 200) },
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      other.stdout.once('data', resolve);
+      other.once('exit', () => reject(new Error('did not start')));
+    });
+    const url = `http://127.0.0.1:${port + 200}/inkwell/api/docs`;
+    assert.equal((await fetch(url)).status, 401);
+    assert.match(readFileSync(join(broken, 'token'), 'utf8'), /^[0-9a-f]{64}$/);
+  } finally {
+    other.kill();
+    rmSync(broken, { recursive: true, force: true });
+  }
+});
+
 test('provider choice follows what is enabled in Code', async () => {
   process.env.INKWELL_HOME = home;
   const { pickProvider } = await import('../providers.mjs');

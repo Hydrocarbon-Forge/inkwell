@@ -89,7 +89,13 @@ async function* jsonLines(bin, args, { input, cwd, signal }) {
   try {
     for await (const line of createInterface({ input: child.stdout })) {
       if (!line.startsWith('{')) continue;
-      yield JSON.parse(line);
+      let event;
+      try {
+        event = JSON.parse(line);
+      } catch {
+        continue; // a log line that only looks like JSON
+      }
+      yield event;
     }
     const code = await closed;
     if (failure) throw failure;

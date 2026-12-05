@@ -40,7 +40,7 @@ build() {
   node_check
   command -v git >/dev/null || { echo "git is required"; exit 1; }
   local node22
-  node22="$(brew --prefix node@22 2>/dev/null)/bin"
+  node22="$(brew --prefix node@22 2>/dev/null || true)/bin"
   [ -x "$node22/node" ] || { echo "Run first: brew install node@22"; exit 1; }
   fetch_upstream affine AFFiNE
   fetch_upstream t3code t3code
@@ -69,6 +69,14 @@ install_app() {
   electron="$(cd "$ROOT/t3code/apps/desktop" && node -e 'console.log(require("electron"))')"
   electron="${electron%/Contents/MacOS/Electron}"
   mkdir -p "$(dirname "$APP")"
+  if [ -e "$APP" ]; then
+    local id
+    id="$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Contents/Info.plist" 2>/dev/null || true)"
+    if [ "$id" != com.hydrocarbonforge.inkwell ]; then
+      echo "$APP is a different app. Set INKWELL_APP to another path, then run: ./inkwell app"
+      exit 1
+    fi
+  fi
   rm -rf "$APP"
   cp -R "$electron" "$APP"
   mkdir -p "$APP/Contents/Resources/app"

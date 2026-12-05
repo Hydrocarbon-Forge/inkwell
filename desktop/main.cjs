@@ -106,9 +106,19 @@ function startServices() {
     dialog.showErrorBox('Inkwell could not start', message);
   };
   services.on('error', error => fail(error.message));
+  services.stdin.on('error', () => {}); // writing to a service that has gone
+  services.on('exit', () => {
+    // Without this the window would say "Starting…" for ever.
+    if (!app.quitting && status === 'Starting…') fail('The local services stopped while starting.');
+  });
   readline.createInterface({ input: services.stdout }).on('line', line => {
     if (!line.startsWith('{')) return;
-    const message = JSON.parse(line);
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return;
+    }
     if (message.error) fail(message.error);
     else if (message.pairUrl) void pairCode(message.pairUrl);
     else if (message.ready) {

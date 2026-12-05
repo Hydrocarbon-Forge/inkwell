@@ -20,7 +20,7 @@ const answers = url =>
 async function until(url, child, name) {
   for (let i = 0; i < 240; i++) {
     if (await answers(url)) return;
-    if (child.exitCode !== null) break;
+    if (child.exitCode !== null || child.signalCode !== null) break;
     await new Promise(resolve => setTimeout(resolve, 250));
   }
   throw new Error(`${name} did not start. See ${join(HOME, `${name}.log`)}`);
@@ -100,6 +100,11 @@ export async function pairingUrl() {
     '--ttl', '10m',
     '--json',
   ]);
-  const result = JSON.parse(stdout.slice(stdout.indexOf('{')));
+  let result;
+  try {
+    result = JSON.parse(stdout.slice(stdout.indexOf('{')));
+  } catch {
+    throw new Error('The code server did not return a pairing link.');
+  }
   return result.pairUrl ?? result.pairingUrl ?? `${T3_ORIGIN}/pair#token=${result.credential ?? result.token}`;
 }

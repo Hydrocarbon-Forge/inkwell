@@ -18,8 +18,9 @@ export function listProjects() {
   for (const relative of CANDIDATES) {
     const file = join(T3_HOME, relative);
     if (!existsSync(file)) continue;
-    const db = new DatabaseSync(file, { readOnly: true });
+    let db;
     try {
+      db = new DatabaseSync(file, { readOnly: true });
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%project%'")
         .all()
@@ -32,8 +33,10 @@ export function listProjects() {
         const rows = db.prepare(`SELECT title, ${root} AS path FROM "${table}" ${live}`).all();
         return rows.filter(row => row.path && existsSync(row.path));
       }
+    } catch (error) {
+      console.error(`[inkwell] could not read code projects: ${error.message}`);
     } finally {
-      db.close();
+      db?.close();
     }
   }
   return [];

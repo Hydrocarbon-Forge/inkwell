@@ -8,7 +8,13 @@ import { join } from 'node:path';
 import { DOCS_DIR, HOME, readJson, writeJson } from './config.mjs';
 
 const INDEX = join(HOME, 'docs-index.json');
-let index = readJson(INDEX, {});
+// Only a mirror of AFFiNE: if damaged, start empty and let the window fill it again.
+let index = {};
+try {
+  index = readJson(INDEX, {});
+} catch (error) {
+  console.error(`[inkwell] rebuilding the document index: ${error.message}`);
+}
 
 const key = (workspaceId, docId) => `${workspaceId}:${docId}`;
 

@@ -38,6 +38,11 @@ if (forApp) {
   input.on('close', stop);
 } else {
   console.log(`\nDocs:       ${ORIGIN}/?key=${TOKEN}`);
-  console.log(`Code:       ${await pairingUrl()}\n\nCtrl-C to stop.`);
+  try {
+    console.log(`Code:       ${await pairingUrl()}`);
+  } catch (error) {
+    console.error(`Code:       ${error.message}`);
+  }
+  console.log('\nCtrl-C to stop.');
 }
 setInterval(() => {}, 1 << 30);

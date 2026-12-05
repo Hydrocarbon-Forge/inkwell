@@ -37,12 +37,14 @@ export function writeJson(file, value) {
 function loadToken() {
   const file = join(HOME, 'token');
   try {
-    return readFileSync(file, 'utf8').trim();
-  } catch {
-    const token = randomBytes(32).toString('hex');
-    writeFileSync(file, token, { mode: 0o600 });
-    return token;
+    const saved = readFileSync(file, 'utf8').trim();
+    if (/^[0-9a-f]{64}$/.test(saved)) return saved;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
   }
+  const token = randomBytes(32).toString('hex');
+  writeFileSync(file, token, { mode: 0o600 });
+  return token;
 }
 
 export const TOKEN = loadToken();
